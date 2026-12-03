@@ -5,7 +5,7 @@ export LANG=en_US.UTF-8
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 # 当前脚本版本号和新增功能
-VERSION='1.28'
+VERSION='1.29'
 
 # 支持的流媒体、ChatGPT 和 Google
 STREAM=("Netflix" "Disney+" "ChatGPT" "Google")
@@ -1124,12 +1124,26 @@ ABC
     sed -i "3s/ChatGPT: .*/ChatGPT: ${R[2]}/" /usr/bin/status.log
   }
 
+  GOOGLE_ALPHA3_ALPHA2="ABW=AW AFG=AF AGO=AO AIA=AI ALA=AX ALB=AL AND=AD ARE=AE ARG=AR ARM=AM ASM=AS ATA=AQ ATF=TF ATG=AG AUS=AU AUT=AT AZE=AZ BDI=BI BEL=BE BEN=BJ BES=BQ BFA=BF BGD=BD BGR=BG BHR=BH BHS=BS BIH=BA BLM=BL BLR=BY BLZ=BZ BMU=BM BOL=BO BRA=BR BRB=BB BRN=BN BTN=BT BVT=BV BWA=BW CAF=CF CAN=CA CCK=CC CHE=CH CHL=CL CHN=CN CIV=CI CMR=CM COD=CD COG=CG COK=CK COL=CO COM=KM CPV=CV CRI=CR CUB=CU CUW=CW CXR=CX CYM=KY CYP=CY CZE=CZ DEU=DE DJI=DJ DMA=DM DNK=DK DOM=DO DZA=DZ ECU=EC EGY=EG ERI=ER ESH=EH ESP=ES EST=EE ETH=ET FIN=FI FJI=FJ FLK=FK FRA=FR FRO=FO FSM=FM GAB=GA GBR=GB GEO=GE GGY=GG GHA=GH GIB=GI GIN=GN GLP=GP GMB=GM GNB=GW GNQ=GQ GRC=GR GRD=GD GRL=GL GTM=GT GUF=GF GUM=GU GUY=GY HKG=HK HMD=HM HND=HN HRV=HR HTI=HT HUN=HU IDN=ID IMN=IM IND=IN IOT=IO IRL=IE IRN=IR IRQ=IQ ISL=IS ISR=IL ITA=IT JAM=JM JEY=JE JOR=JO JPN=JP KAZ=KZ KEN=KE KGZ=KG KHM=KH KIR=KI KNA=KN KOR=KR KWT=KW LAO=LA LBN=LB LBR=LR LBY=LY LCA=LC LIE=LI LKA=LK LSO=LS LTU=LT LUX=LU LVA=LV MAC=MO MAF=MF MAR=MA MCO=MC MDA=MD MDG=MG MDV=MV MEX=MX MHL=MH MKD=MK MLI=ML MLT=MT MMR=MM MNE=ME MNG=MN MNP=MP MOZ=MZ MRT=MR MSR=MS MTQ=MQ MUS=MU MWI=MW MYS=MY MYT=YT NAM=NA NCL=NC NER=NE NFK=NF NGA=NG NIC=NI NIU=NU NLD=NL NOR=NO NPL=NP NRU=NR NZL=NZ OMN=OM PAK=PK PAN=PA PCN=PN PER=PE PHL=PH PLW=PW PNG=PG POL=PL PRI=PR PRK=KP PRT=PT PRY=PY PSE=PS PYF=PF QAT=QA REU=RE ROU=RO RUS=RU RWA=RW SAU=SA SDN=SD SEN=SN SGP=SG SGS=GS SHN=SH SJM=SJ SLB=SB SLE=SL SLV=SV SMR=SM SOM=SO SPM=PM SRB=RS SSD=SS STP=ST SUR=SR SVK=SK SVN=SI SWE=SE SWZ=SZ SXM=SX SYC=SC SYR=SY TCA=TC TCD=TD TGO=TG THA=TH TJK=TJ TKL=TK TKM=TM TLS=TL TON=TO TTO=TT TUN=TN TUR=TR TUV=TV TWN=TW TZA=TZ UGA=UG UKR=UA UMI=UM URY=UY USA=US UZB=UZ VAT=VA VCT=VC VEN=VE VGB=VG VIR=VI VNM=VN VUT=VU WLF=WF WSM=WS YEM=YE ZAF=ZA ZMB=ZM ZWE=ZW"
+
+  alpha3_to_alpha2() {
+    local pair
+    for pair in ${GOOGLE_ALPHA3_ALPHA2}; do
+      if [ "${pair%%=*}" = "$1" ]; then
+        printf '%s\n' "${pair#*=}"
+        return 0
+      fi
+    done
+    return 1
+  }
+
   check3() {
     unset R[3] REGION[3]
 
     # Google 检测函数
     MediaUnlockTest_Google() {
       local G_COOKIE="SOCS=CAESHAgBEhJnd3NfMjAyNDA1MjYtMF9SQzIaAmVuIAEaBgiA_L6yBg"
+      local YT_COOKIE="YSC=FSCWhKo2Zgw; VISITOR_PRIVACY_METADATA=CgJERRIEEgAgYQ%3D%3D; PREF=f7=4000; __Secure-YEC=CgtRWTBGTFExeV9Iayjele2yBjIKCgJERRIEEgAgYQ%3D%3D; SOCS=CAISOAgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjQwNTI2LjAxX3AwGgV6aC1DTiACGgYIgMnpsgY; VISITOR_INFO1_LIVE=Di84mAIbgKY; __Secure-BUCKET=CGQ"
 
       # ========== 1. 检测 Google 搜索验证码及风控拦截 ==========
       local SEARCH_RESULT=$(curl ${NIC} --user-agent "${UA_BROWSER}" -sSL --max-time 10 \
@@ -1158,31 +1172,36 @@ ABC
 
       # ========== 2. 检测 Google / YouTube 送中及归属区域 ==========
       local G_REGION=""
-      # 途径 1: 通过 YouTube 首页获取 Google 判定地区（优先 contentRegion，避免被页首通用 US 配置抢先匹配）
-      local YT_PAGE=$(curl ${NIC} --user-agent "${UA_BROWSER}" -sSL --max-time 10 \
+      # 途径 1: 与 csm.sh 一致，优先从 YouTube Premium 页提取 contentRegion / INNERTUBE_CONTEXT_GL
+      local PREM_PAGE=$(curl ${NIC} --user-agent "${UA_BROWSER}" -sSL --max-time 15 \
         -H "Accept-Language: en-US,en;q=0.9" \
-        -H "Cookie: ${G_COOKIE}" \
-        "https://www.youtube.com/" 2>&1)
-      if ! grep -q 'curl:' <<< "$YT_PAGE"; then
-        G_REGION=$(grep -oE '"contentRegion":[ ]*"[A-Za-z]{2}"' <<< "$YT_PAGE" | head -n 1 | cut -d '"' -f4)
-        [ -z "$G_REGION" ] && G_REGION=$(grep -oE '"(INNERTUBE_CONTEXT_GL|countryCode)":[ ]*"[A-Za-z]{2}"' <<< "$YT_PAGE" | head -n 1 | cut -d '"' -f4)
-      fi
-
-      # 途径 2: YouTube Premium 兜底
-      if [ -z "$G_REGION" ]; then
-        local PREM_PAGE=$(curl ${NIC} --user-agent "${UA_BROWSER}" -sSL --max-time 10 \
-          -H "Accept-Language: en-US,en;q=0.9" \
-          -H "Cookie: ${G_COOKIE}" \
-          "https://www.youtube.com/premium" 2>&1)
-        if ! grep -q 'curl:' <<< "$PREM_PAGE"; then
+        -H "Cookie: ${YT_COOKIE}" \
+        "https://www.youtube.com/premium" 2>&1)
+      if ! grep -q 'curl:' <<< "$PREM_PAGE"; then
+        if grep -q 'www\.google\.cn' <<< "$PREM_PAGE"; then
+          G_REGION="CN"
+        else
           G_REGION=$(grep -oE '"contentRegion":[ ]*"[A-Za-z]{2}"' <<< "$PREM_PAGE" | head -n 1 | cut -d '"' -f4)
-          [ -z "$G_REGION" ] && G_REGION=$(grep -oE '"(INNERTUBE_CONTEXT_GL|countryCode)":[ ]*"[A-Za-z]{2}"' <<< "$PREM_PAGE" | head -n 1 | cut -d '"' -f4)
+          [ -z "$G_REGION" ] && G_REGION=$(grep -oE '"INNERTUBE_CONTEXT_GL":[ ]*"[A-Za-z]{2}"' <<< "$PREM_PAGE" | head -n 1 | cut -d '"' -f4)
         fi
       fi
 
-      # 途径 3: 从 Google 搜索重定向有效 URL 兜底提取国家码
+      # 途径 2: 通过 gemini.google.com 页面提取 Google 官方三字码并转二字码（体积小、准确度高）
       if [ -z "$G_REGION" ]; then
-        if [[ "$EFF_URL" =~ [?\&]gl=([A-Za-z]{2})(\&|$) ]]; then
+        local GEMINI_PAGE=$(curl ${NIC} --user-agent "${UA_BROWSER}" -sSL --max-time 15 \
+          "https://gemini.google.com" 2>&1)
+        if ! grep -q 'curl:' <<< "$GEMINI_PAGE"; then
+          local ALPHA3=$(grep -oE ',2,1,200,"[A-Z]{3}"' <<< "$GEMINI_PAGE" | head -n 1 | cut -d '"' -f2)
+          [ -n "$ALPHA3" ] && G_REGION=$(alpha3_to_alpha2 "$ALPHA3")
+          [ -z "$G_REGION" ] && [ -n "$ALPHA3" ] && G_REGION="$ALPHA3"
+        fi
+      fi
+
+      # 途径 3: 从 Google 搜索有效 URL/正文检查送中或国别域名兜底（不再将 www.google.com 误判为 US）
+      if [ -z "$G_REGION" ]; then
+        if grep -q 'www\.google\.cn' <<< "$EFF_URL$SEARCH_BODY"; then
+          G_REGION="CN"
+        elif [[ "$EFF_URL" =~ [?\&]gl=([A-Za-z]{2})(\&|$) ]]; then
           G_REGION="${BASH_REMATCH[1]}"
         elif [[ "$EFF_URL" =~ google\.com\.([a-z]{2})(/|\?|$) ]]; then
           G_REGION="${BASH_REMATCH[1]}"
@@ -1190,8 +1209,6 @@ ABC
           G_REGION="${BASH_REMATCH[1]}"
         elif [[ "$EFF_URL" =~ google\.([a-z]{2})(/|\?|$) ]]; then
           G_REGION="${BASH_REMATCH[1]}"
-        elif [[ "$EFF_URL" =~ ^https?://(www\.)?google\.com(/|\?|$) ]]; then
-          G_REGION="US"
         fi
       fi
 
