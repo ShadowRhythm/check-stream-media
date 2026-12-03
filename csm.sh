@@ -687,8 +687,16 @@ MediaUnlockTest_YouTube_Premium() {
     local isNotAvailable=$(echo "$tmpresult" | grep -i 'Premium is not available in your country')
     local isAvailable=$(echo "$tmpresult" | grep -i 'ad-free')
 
-    # 先判断不可用（如 RU 等地区虽然页面包含 ad-free 介绍，但会提示 not available in your country）
+    # 先判断不可用（如 RU/IR 等地区虽然页面包含 ad-free 介绍，但会提示 not available in your country）
     if [ -n "$isNotAvailable" ]; then
+        # YouTube 在伊朗等无本地商店国家会将 gl 回退成 US；此时改用 Gemini 真实 GeoIP 或省略误导性的 US
+        if [ -z "$region" ] || [ "$region" = "US" ]; then
+            if [ -n "${GEMINI_REGION}" ] && [ "${GEMINI_REGION}" != "US" ]; then
+                region="${GEMINI_REGION}"
+            else
+                region=""
+            fi
+        fi
         if [ -n "$region" ]; then
             echo -n -e "\r YouTube Premium:\t\t\t${Font_Red}No (Region: $region)${Font_Suffix}\n"
             modifyJsonTemplate 'YouTube_Premium_result' 'No' "${region}"
@@ -746,6 +754,7 @@ MediaUnlockTest_Gemini() {
         # 三字码转二字码（如 HKG→HK），转不到则保留三字码
         local region=$(alpha3_to_alpha2 "${alpha3}")
         [ -z "${region}" ] && region="${alpha3}"
+        GEMINI_REGION="${region}"
 
         if gemini_region_blocked "${alpha3}"; then
             echo -n -e "\r Google Gemini:\t\t\t${Font_Red}No${Font_Suffix} ${Font_SkyBlue}(Region: ${region})${Font_Suffix}\n"
@@ -1077,14 +1086,15 @@ printInfo() {
 }
 
 runCheck() {
+    GEMINI_REGION=""
     createJsonTemplate
     MediaUnlockTest_TikTok 4
     MediaUnlockTest_AbemaTV_IPTest 4
     MediaUnlockTest_Netflix 6
+    MediaUnlockTest_Gemini 6
     MediaUnlockTest_YouTube_Premium 6
     MediaUnlockTest_DisneyPlus 6
     OpenAITest 4
-    MediaUnlockTest_Gemini 6
     MediaUnlockTest_IPAttribute
 }
 

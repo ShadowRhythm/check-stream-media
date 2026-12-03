@@ -5,7 +5,7 @@ export LANG=en_US.UTF-8
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 # 当前脚本版本号和新增功能
-VERSION='1.29'
+VERSION='1.30'
 
 # 支持的流媒体、ChatGPT 和 Google
 STREAM=("Netflix" "Disney+" "ChatGPT" "Google")
@@ -1172,28 +1172,33 @@ ABC
 
       # ========== 2. 检测 Google / YouTube 送中及归属区域 ==========
       local G_REGION=""
-      # 途径 1: 与 csm.sh 一致，优先从 YouTube Premium 页提取 contentRegion / INNERTUBE_CONTEXT_GL
-      local PREM_PAGE=$(curl ${NIC} --user-agent "${UA_BROWSER}" -sSL --max-time 15 \
-        -H "Accept-Language: en-US,en;q=0.9" \
-        -H "Cookie: ${YT_COOKIE}" \
-        "https://www.youtube.com/premium" 2>&1)
-      if ! grep -q 'curl:' <<< "$PREM_PAGE"; then
-        if grep -q 'www\.google\.cn' <<< "$PREM_PAGE"; then
-          G_REGION="CN"
-        else
-          G_REGION=$(grep -oE '"contentRegion":[ ]*"[A-Za-z]{2}"' <<< "$PREM_PAGE" | head -n 1 | cut -d '"' -f4)
-          [ -z "$G_REGION" ] && G_REGION=$(grep -oE '"INNERTUBE_CONTEXT_GL":[ ]*"[A-Za-z]{2}"' <<< "$PREM_PAGE" | head -n 1 | cut -d '"' -f4)
-        fi
+      # 途径 1: 优先通过 gemini.google.com 提取 Google 原生 249 国 GeoIP（不会被 YouTube 无商店地区如伊朗回退成 US）
+      local GEMINI_PAGE=$(curl ${NIC} --user-agent "${UA_BROWSER}" -sSL --max-time 15 \
+        "https://gemini.google.com" 2>&1)
+      if ! grep -q 'curl:' <<< "$GEMINI_PAGE"; then
+        local ALPHA3=$(grep -oE ',2,1,200,"[A-Z]{3}"' <<< "$GEMINI_PAGE" | head -n 1 | cut -d '"' -f2)
+        [ -n "$ALPHA3" ] && G_REGION=$(alpha3_to_alpha2 "$ALPHA3")
+        [ -z "$G_REGION" ] && [ -n "$ALPHA3" ] && G_REGION="$ALPHA3"
       fi
 
-      # 途径 2: 通过 gemini.google.com 页面提取 Google 官方三字码并转二字码（体积小、准确度高）
+      # 途径 2: 若 Gemini 未取到地区码，回落到 YouTube Premium 页检查送中与地区
       if [ -z "$G_REGION" ]; then
-        local GEMINI_PAGE=$(curl ${NIC} --user-agent "${UA_BROWSER}" -sSL --max-time 15 \
-          "https://gemini.google.com" 2>&1)
-        if ! grep -q 'curl:' <<< "$GEMINI_PAGE"; then
-          local ALPHA3=$(grep -oE ',2,1,200,"[A-Z]{3}"' <<< "$GEMINI_PAGE" | head -n 1 | cut -d '"' -f2)
-          [ -n "$ALPHA3" ] && G_REGION=$(alpha3_to_alpha2 "$ALPHA3")
-          [ -z "$G_REGION" ] && [ -n "$ALPHA3" ] && G_REGION="$ALPHA3"
+        local PREM_PAGE=$(curl ${NIC} --user-agent "${UA_BROWSER}" -sSL --max-time 15 \
+          -H "Accept-Language: en-US,en;q=0.9" \
+          -H "Cookie: ${YT_COOKIE}" \
+          "https://www.youtube.com/premium" 2>&1)
+        if ! grep -q 'curl:' <<< "$PREM_PAGE"; then
+          if grep -q 'www\.google\.cn' <<< "$PREM_PAGE"; then
+            G_REGION="CN"
+          else
+            G_REGION=$(grep -oE '"contentRegion":[ ]*"[A-Za-z]{2}"' <<< "$PREM_PAGE" | head -n 1 | cut -d '"' -f4)
+            [ -z "$G_REGION" ] && G_REGION=$(grep -oE '"INNERTUBE_CONTEXT_GL":[ ]*"[A-Za-z]{2}"' <<< "$PREM_PAGE" | head -n 1 | cut -d '"' -f4)
+            # 若 YouTube 明确提示本地区不可用且地区码被回退成了 US，按受限处理（不误报为 US）
+            if grep -qi 'Premium is not available in your country' <<< "$PREM_PAGE" && [[ "${G_REGION^^}" == "US" || -z "$G_REGION" ]]; then
+              REGION[3]=""
+              return 3
+            fi
+          fi
         fi
       fi
 
@@ -1214,8 +1219,8 @@ ABC
 
       REGION[3]="${G_REGION^^}"
 
-      # 判定是否为受限/异常地区: CN(送中)、RU(俄区受制裁)；其余可用地区均视为解锁
-      if [[ "${REGION[3]}" =~ ^(CN|RU)$ ]]; then
+      # 判定是否为受限/异常地区: CN(送中)、RU(俄)、IR(伊朗)、KP(朝)、SY(叙)、CU(古)、BY(白俄)
+      if [[ "${REGION[3]}" =~ ^(CN|RU|IR|KP|SY|CU|BY)$ ]]; then
         return 3
       fi
 
@@ -1229,7 +1234,7 @@ ABC
     # 0: 成功解锁
     # 1: 网络连接错误
     # 2: 触发人机验证/拦截 (CAPTCHA / Blocked)
-    # 3: 受限地区 (Region: CN 送中 / RU 俄区)
+    # 3: 受限地区 (CN/RU/IR/KP/SY/CU/BY)
 
     case "$?" in
       0 )
@@ -1246,7 +1251,7 @@ ABC
         ;;
       3 )
         R[3]="$NOT_UNLOCK_STATUS"
-        CONTENT="Google: ${R[3]} (Region: ${REGION[3]:-Unknown} - 送中/俄区受限)."
+        CONTENT="Google: ${R[3]} (Region: ${REGION[3]:-Restricted} - 送中/受限地区)."
         ;;
       * )
         R[3]="$NOT_UNLOCK_STATUS"
