@@ -3,7 +3,7 @@
 export LANG=en_US.UTF-8
 
 # 当前脚本版本号和新增功能
-VERSION='1.23'
+VERSION='1.24'
 
 # 支持的流媒体、ChatGPT 和 Google
 STREAM=("Netflix" "Disney+" "ChatGPT" "Google")
@@ -13,8 +13,8 @@ IP_API=https://api.ip.sb/geoip; ISP=isp
 
 E[0]="Language:\n  1.English (default) \n  2.简体中文"
 C[0]="${E[0]}"
-E[1]="1. Add Google unlock & anti-CAPTCHA check; 2. Support Google CN (送中) detection & IP rotation; 3. Alpine Linux support & pure awk registration"
-C[1]="1. 新增 Google 解锁及免验证码检测; 2. 支持 Google 送中 (CN) 判定并自动刷 IP; 3. 优化注册逻辑与跨平台支持"
+E[1]="1. Add retry cap & Network Error circuit breaker to prevent infinite loops; 2. Validate WARP keys before updating warp.conf & fallback to warp n on drop; 3. Stop keepalive during WARP restart to avoid races"
+C[1]="1. 新增重试上限与断网熔断保护，防止死循环刷号; 2. 改写 warp.conf 前校验密钥非空，掉线自动通过 warp n 兜底拉起; 3. 重启前暂停 keepalive 避免竞态冲突"
 E[2]="If you have a WARP+ License, please input it:"
 C[2]="如果您有 WARP+ License，请输入:"
 E[3]="Choose:"
@@ -531,6 +531,40 @@ if [[ $(pgrep -laf $0 | wc -l) < 4 ]]; then
     read -r WAN COUNTRY ASNORG <<< "$(awk -F'"' -v ispk="$ISP" '{ if ($2=="ip") ip=$4; else if ($2=="country") co=$4; else if ($2==ispk) asn=$4 } END { printf "%s %s %s", ip, co, asn }' <<< "$(json_pretty 2>&1 <<< "$IP_INFO")")"
   }
 
+  # 启动/每轮检测前确认 warp 网卡仍在线，若掉线优先用 warp n 拉起，避免无故删号重注册
+  ensure_warp_up() {
+    if [[ "$WARP" == "--interface warp" ]] && ! wg show warp >/dev/null 2>&1; then
+      if command -v warp >/dev/null 2>&1; then
+        warp n >/tmp/warp_err.log 2>&1
+      else
+        wg-quick up warp >/tmp/warp_err.log 2>&1
+      fi
+    fi
+  }
+
+  # 连续断网熔断检测：连续 3 次未获取到出口 IP 时尝试 warp n 兜底一次，仍失败则中止本轮重试
+  check_net_or_abort() {
+    if [ -z "$WAN" ]; then
+      ((NET_ERR++))
+      if [ "$NET_ERR" -ge "$MAX_NET_ERR" ]; then
+        if [[ "$WARP" == "--interface warp" ]] && command -v warp >/dev/null 2>&1; then
+          warp n >>/tmp/warp_err.log 2>&1
+          check_ip
+        fi
+        if [ -z "$WAN" ]; then
+          CONTENT="WARP down (${MAX_NET_ERR}x no IP), abort. Check /tmp/warp_err.log"
+          log_message
+          grep -q '.' <<< "$MACHINE" && tg_message
+          return 1
+        fi
+        NET_ERR=0
+      fi
+    else
+      NET_ERR=0
+    fi
+    return 0
+  }
+
   # api 注册账户
   registe_api() {
     local REGISTE_FILE_PATH="$1"
@@ -539,7 +573,7 @@ if [[ $(pgrep -laf $0 | wc -l) < 4 ]]; then
     local i=0; local j=5
     until [ -s $REGISTE_FILE_PATH ]; do
       ((i++)) || true
-      [ "$i" -gt "$j" ] && rm -f $REGISTE_FILE_PATH && echo -e " Failed to register warp account. Script aborted. " && exit 1
+      [ "$i" -gt "$j" ] && rm -f $REGISTE_FILE_PATH && echo "$(date +'%F %T') Failed to register warp account." >> /tmp/warp_err.log && return 1
       if ! grep -sq 'PrivateKey' $REGISTE_FILE_PATH; then
         unset CF_API_REGISTE API_DEVICE_ID API_ACCESS_TOKEN API_PRIVATEKEY API_TYPE
         rm -f $REGISTE_FILE_PATH
@@ -693,12 +727,15 @@ ABC
         [ -s /opt/warp-go/License ] && local LICENSE=$(cat /opt/warp-go/License)
         [[ -n "$LICENSE" && -s /opt/warp-go/Device_Name ]] && local NAME=$(cat /opt/warp-go/Device_Name)
         cp -f /opt/warp-go/warp.conf{,.tmp1}
-        registe_api /opt/warp-go/warp.conf.tmp2 $LICENSE $NAME
-        sed -i '1,6!d' /opt/warp-go/warp.conf.tmp2
-        tail -n +7 /opt/warp-go/warp.conf.tmp1 >> /opt/warp-go/warp.conf.tmp2
-        mv /opt/warp-go/warp.conf.tmp2 /opt/warp-go/warp.conf
-        fetch_account_information /opt/warp-go/warp.conf.tmp1
-        delete_warp_account >/dev/null 2>&1
+        if registe_api /opt/warp-go/warp.conf.tmp2 "$LICENSE" "$NAME" && grep -sq 'PrivateKey' /opt/warp-go/warp.conf.tmp2; then
+          sed -i '1,6!d' /opt/warp-go/warp.conf.tmp2
+          tail -n +7 /opt/warp-go/warp.conf.tmp1 >> /opt/warp-go/warp.conf.tmp2
+          mv /opt/warp-go/warp.conf.tmp2 /opt/warp-go/warp.conf
+          fetch_account_information /opt/warp-go/warp.conf.tmp1
+          delete_warp_account >/dev/null 2>&1
+        else
+          echo "$(date +'%F %T') warp-go registe_api failed, keep existing warp.conf" >> /tmp/warp_err.log
+        fi
         rm -f /opt/warp-go/warp.conf.tmp*
         # Alpine(openrc) 无 systemd：pkill + 后台重启 warp-go（对齐 warp-go.sh 的 alpine_warp_restart）；其余系统走 systemctl
         [ "$SYSTEM" = Alpine ] && { pkill -f warp-go 2>/dev/null; /opt/warp-go/warp-go --config=/opt/warp-go/warp.conf >/dev/null 2>&1 & } || systemctl restart warp-go
@@ -709,18 +746,43 @@ ABC
       warp )
         [ -s /etc/wireguard/license ] && local LICENSE=$(cat /etc/wireguard/license)
         [ -n "$LICENSE" ] && grep -sq 'Device name' /etc/wireguard/info.log && local NAME=$(grep -s 'Device name' /etc/wireguard/info.log | awk '{ print $NF }')
-        [ -e /etc/wireguard/warp-account.conf ] && mv -f /etc/wireguard/warp-account.conf{,.tmp}
+        # 切换账号前先暂停内置 keepalive，避免和 warp_restart 同时操作网卡/配置发生竞态
+        [ -x /etc/wireguard/keepalive.sh ] && /etc/wireguard/keepalive.sh stop >/dev/null 2>&1
         wg-quick down warp >/dev/null 2>&1
-        registe_api /etc/wireguard/warp-account.conf $LICENSE $NAME
-        local PRIVATEKEY="$(grep 'private_key' /etc/wireguard/warp-account.conf | cut -d\" -f4)"
-        local ADDRESS6="$(grep '"v6.*"$' /etc/wireguard/warp-account.conf | cut -d\" -f4)"
-        local RESERVED="$(printf '[%s]' "$(grep 'client_id' /etc/wireguard/warp-account.conf | cut -d\" -f4 | base64 -d | while LC_ALL=C read -rn1 c; do printf '%d, ' "'$c"; done | sed 's/, $//')")"
-        sed -i "s#\(PrivateKey[ ]\+=[ ]\+\).*#\1$PRIVATEKEY#g; s#\(Address[ ]\+=[ ]\+\).*\(/128\)#\1$ADDRESS6\2#g; s#\(.*Reserved[ ]\+=[ ]\+\).*#\1$RESERVED#g" /etc/wireguard/warp.conf
-        fetch_account_information /etc/wireguard/warp-account.conf.tmp
-        delete_warp_account >/dev/null 2>&1
-        rm -f /etc/wireguard/warp-account.conf.tmp
-        wg-quick up warp >/dev/null 2>&1
-        sleep 10
+        local NEW_ACCOUNT="/etc/wireguard/warp-account.conf.new"
+        rm -f "$NEW_ACCOUNT"
+        if registe_api "$NEW_ACCOUNT" "$LICENSE" "$NAME"; then
+          local PRIVATEKEY="$(grep 'private_key' "$NEW_ACCOUNT" | cut -d\" -f4 | head -n 1)"
+          local ADDRESS6="$(grep '"v6"' "$NEW_ACCOUNT" | cut -d\" -f4 | head -n 1)"
+          local RESERVED="$(awk '/"reserved": \[/{flag=1; printf "["; next} flag && /\]/{printf "]"; flag=0; print ""; next} flag {gsub(/[ \t\n\r]/,""); printf "%s", $0}' "$NEW_ACCOUNT")"
+          if [ -z "$RESERVED" ]; then
+            RESERVED="$(printf '[%s]' "$(grep 'client_id' "$NEW_ACCOUNT" | cut -d\" -f4 | head -n 1 | base64 -d 2>/dev/null | while LC_ALL=C read -rn1 c; do printf '%d, ' "'$c"; done | sed 's/, $//')")"
+          fi
+          # 仅在私钥、IPv6、Reserved 均合法非空时更新 warp.conf，防止空值写坏配置
+          if [ -s /etc/wireguard/warp.conf ] && [ -n "$PRIVATEKEY" ] && [[ "$ADDRESS6" == *:* ]] && [[ "$RESERVED" =~ ^\[[0-9,[:space:]]+\]$ ]]; then
+            cp -f /etc/wireguard/warp.conf /etc/wireguard/warp.conf.bak
+            sed -i "s#\(PrivateKey[ ]\+=[ ]\+\).*#\1$PRIVATEKEY#g; s#\(Address[ ]\+=[ ]\+\).*\(/128[[:space:]]*$\)#\1$ADDRESS6\2#g; s#\(.*Reserved[ ]\+=[ ]\+\).*#\1$RESERVED#g" /etc/wireguard/warp.conf
+            if [ -s /etc/wireguard/warp-account.conf ]; then
+              fetch_account_information /etc/wireguard/warp-account.conf
+              delete_warp_account >/dev/null 2>&1
+            fi
+            mv -f "$NEW_ACCOUNT" /etc/wireguard/warp-account.conf
+          else
+            rm -f "$NEW_ACCOUNT"
+            echo "$(date +'%F %T') warp_restart: invalid account fields, keep existing warp.conf" >> /tmp/warp_err.log
+          fi
+        else
+          rm -f "$NEW_ACCOUNT"
+          echo "$(date +'%F %T') warp_restart: registe_api failed, keep existing warp.conf" >> /tmp/warp_err.log
+        fi
+        # 记录 wg-quick 启动报错；若启动失败且存在 warp 命令则尝试 warp n 兜底拉起
+        if ! wg-quick up warp >/tmp/warp_err.log 2>&1; then
+          if command -v warp >/dev/null 2>&1; then
+            warp n >>/tmp/warp_err.log 2>&1
+          fi
+        else
+          sleep 10
+        fi
         [[ "$(ss -nltp | awk -F\" '{print $2}' | sed '/^$/d')" =~ 'dnsmasq' ]] && { [ "$SYSTEM" = Alpine ] && rc-service dnsmasq restart >/dev/null 2>&1 || systemctl restart dnsmasq >/dev/null 2>&1; sleep 2; }
         ;;
 
@@ -1168,7 +1230,8 @@ EOF
   # crontab 定时（1）→ 不包裹，维持当前缩进。I 为每行基础缩进。
   [ -n "$CHOOSE1" ] && [ "$CHOOSE1" != 1 ] && WARP_UNLOCK_SRC+='  while true; do
 '
-  WARP_UNLOCK_SRC+="${I}check_ip
+  WARP_UNLOCK_SRC+="${I}ensure_warp_up
+${I}check_ip
 ${I}CONTENT='Script runs.'
 ${I}log_message
 ${I}UA_BROWSER=\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36\"
@@ -1176,9 +1239,19 @@ ${I}UA_BROWSER=\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (K
   WARP_UNLOCK_SRC+="$(sed "s/^/${I}/" <<< "$UNLOCK_SELECT")
 "
   WARP_UNLOCK_SRC+="${I}
+${I}RETRY=0; MAX_RETRY=15; NET_ERR=0; MAX_NET_ERR=3
 ${I}until [[ ! \${R[*]}  =~ \"\$NOT_UNLOCK_STATUS\" ]]; do
+${I}  ((RETRY++))
+${I}  if [ \"\$RETRY\" -gt \"\$MAX_RETRY\" ]; then
+${I}    CONTENT=\"Max retry (\${MAX_RETRY}) reached, abort.\"
+${I}    log_message
+${I}    break
+${I}  fi
 ${I}  unset R
 ${I}  \$RESTART
+${I}  if ! check_net_or_abort; then
+${I}    break
+${I}  fi
 "
   WARP_UNLOCK_SRC+="$(sed "s/^/${I}  /" <<< "$UNLOCK_SELECT")
 "
