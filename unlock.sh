@@ -3,7 +3,7 @@
 export LANG=en_US.UTF-8
 
 # 当前脚本版本号和新增功能
-VERSION='1.26'
+VERSION='1.27'
 
 # 支持的流媒体、ChatGPT 和 Google
 STREAM=("Netflix" "Disney+" "ChatGPT" "Google")
@@ -1154,13 +1154,14 @@ ABC
 
       # ========== 2. 检测 Google / YouTube 送中及归属区域 ==========
       local G_REGION=""
-      # 途径 1: 通过 YouTube 首页获取 Google 判定地区 (与 Google 服务体系 GeoIP 一致)
+      # 途径 1: 通过 YouTube 首页获取 Google 判定地区（优先 contentRegion，避免被页首通用 US 配置抢先匹配）
       local YT_PAGE=$(curl ${NIC} --user-agent "${UA_BROWSER}" -sSL --max-time 10 \
         -H "Accept-Language: en-US,en;q=0.9" \
         -H "Cookie: ${G_COOKIE}" \
         "https://www.youtube.com/" 2>&1)
       if ! grep -q 'curl:' <<< "$YT_PAGE"; then
-        G_REGION=$(grep -oE '"(contentRegion|INNERTUBE_CONTEXT_GL|countryCode)":[ ]*"[A-Za-z]{2}"' <<< "$YT_PAGE" | head -n 1 | cut -d '"' -f4)
+        G_REGION=$(grep -oE '"contentRegion":[ ]*"[A-Za-z]{2}"' <<< "$YT_PAGE" | head -n 1 | cut -d '"' -f4)
+        [ -z "$G_REGION" ] && G_REGION=$(grep -oE '"(INNERTUBE_CONTEXT_GL|countryCode)":[ ]*"[A-Za-z]{2}"' <<< "$YT_PAGE" | head -n 1 | cut -d '"' -f4)
       fi
 
       # 途径 2: YouTube Premium 兜底
@@ -1170,7 +1171,8 @@ ABC
           -H "Cookie: ${G_COOKIE}" \
           "https://www.youtube.com/premium" 2>&1)
         if ! grep -q 'curl:' <<< "$PREM_PAGE"; then
-          G_REGION=$(grep -oE '"(contentRegion|INNERTUBE_CONTEXT_GL|countryCode)":[ ]*"[A-Za-z]{2}"' <<< "$PREM_PAGE" | head -n 1 | cut -d '"' -f4)
+          G_REGION=$(grep -oE '"contentRegion":[ ]*"[A-Za-z]{2}"' <<< "$PREM_PAGE" | head -n 1 | cut -d '"' -f4)
+          [ -z "$G_REGION" ] && G_REGION=$(grep -oE '"(INNERTUBE_CONTEXT_GL|countryCode)":[ ]*"[A-Za-z]{2}"' <<< "$PREM_PAGE" | head -n 1 | cut -d '"' -f4)
         fi
       fi
 
@@ -1191,14 +1193,9 @@ ABC
 
       REGION[3]="${G_REGION^^}"
 
-      # 判定是否为受限/异常地区: CN(送中)、RU(俄区受制裁)
+      # 判定是否为受限/异常地区: CN(送中)、RU(俄区受制裁)；其余可用地区均视为解锁
       if [[ "${REGION[3]}" =~ ^(CN|RU)$ ]]; then
         return 3
-      fi
-
-      # 判定是否匹配期望地区 (只要指定了 EXPECT，非期望地区则换 IP)
-      if [ -n "$EXPECT" ] && ! echo "${REGION[3]}" | grep -qi "^${EXPECT}$"; then
-        return 4
       fi
 
       return 0
@@ -1212,7 +1209,6 @@ ABC
     # 1: 网络连接错误
     # 2: 触发人机验证/拦截 (CAPTCHA / Blocked)
     # 3: 受限地区 (Region: CN 送中 / RU 俄区)
-    # 4: 地区不匹配 (非期望地区 EXPECT)
 
     case "$?" in
       0 )
@@ -1230,10 +1226,6 @@ ABC
       3 )
         R[3]="$NOT_UNLOCK_STATUS"
         CONTENT="Google: ${R[3]} (Region: ${REGION[3]:-Unknown} - 送中/俄区受限)."
-        ;;
-      4 )
-        R[3]="$NOT_UNLOCK_STATUS"
-        CONTENT="Google: ${R[3]} (Region: ${REGION[3]:-Unknown} != ${EXPECT^^})."
         ;;
       * )
         R[3]="$NOT_UNLOCK_STATUS"

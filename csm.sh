@@ -78,7 +78,7 @@ grep_json_value() {
     fi
 }
 
-GEMINI_BLOCKED_ALPHA3="CHN RUS BLR CUB IRN PRK SYR HKG MAC"
+GEMINI_BLOCKED_ALPHA3="CHN RUS BLR CUB IRN PRK SYR"
 
 gemini_page_alpha3() {
     grep -oE ',2,1,200,"[A-Z]{3}"' "$1" 2>/dev/null | head -n 1 | cut -d '"' -f2
