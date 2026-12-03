@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 
 export LANG=en_US.UTF-8
+# 补全 sbin 路径，防止 cron 等精简环境下 wg-quick 找不到 resolvconf/ip
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 # 当前脚本版本号和新增功能
-VERSION='1.27'
+VERSION='1.28'
 
 # 支持的流媒体、ChatGPT 和 Google
 STREAM=("Netflix" "Disney+" "ChatGPT" "Google")
@@ -422,6 +424,7 @@ export_unlock_file() {
 
   # 分段 A：头部变量（按实际值替换）
   WARP_UNLOCK_SRC+='#!/usr/bin/env bash
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 '
   WARP_UNLOCK_SRC+="MODE=\"$CHOOSE1\"
 EXPECT=\"$EXPECT\"
@@ -768,8 +771,9 @@ ABC
       warp )
         [ -s /etc/wireguard/license ] && local LICENSE=$(cat /etc/wireguard/license)
         [ -n "$LICENSE" ] && grep -sq 'Device name' /etc/wireguard/info.log && local NAME=$(grep -s 'Device name' /etc/wireguard/info.log | awk '{ print $NF }')
-        # 切换账号前先暂停内置 keepalive，避免和 warp_restart 同时操作网卡/配置发生竞态
+        # 切换账号前先暂停内置 keepalive 与残留 warp n 子进程，避免和 warp_restart 同时操作网卡/配置发生竞态
         [ -x /etc/wireguard/keepalive.sh ] && /etc/wireguard/keepalive.sh stop >/dev/null 2>&1
+        pkill -f '(^|/)warp[[:space:]]+n([[:space:]]|$)' >/dev/null 2>&1 || true
         wg-quick down warp >/dev/null 2>&1
         local NEW_ACCOUNT="/etc/wireguard/warp-account.conf.new"
         rm -f "$NEW_ACCOUNT"
