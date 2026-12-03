@@ -3,7 +3,7 @@
 export LANG=en_US.UTF-8
 
 # 当前脚本版本号和新增功能
-VERSION='1.24'
+VERSION='1.25'
 
 # 支持的流媒体、ChatGPT 和 Google
 STREAM=("Netflix" "Disney+" "ChatGPT" "Google")
@@ -753,13 +753,14 @@ ABC
         rm -f "$NEW_ACCOUNT"
         if registe_api "$NEW_ACCOUNT" "$LICENSE" "$NAME"; then
           local PRIVATEKEY="$(grep 'private_key' "$NEW_ACCOUNT" | cut -d\" -f4 | head -n 1)"
-          local ADDRESS6="$(grep '"v6"' "$NEW_ACCOUNT" | cut -d\" -f4 | head -n 1)"
+          # 只取 interface.addresses 里的纯 IPv6，避免误取 peers.endpoint.v6 ([...]:0)
+          local ADDRESS6="$(awk -F'"' '/"addresses"/{f=1} f && /"v6"/{print $4; exit}' "$NEW_ACCOUNT")"
           local RESERVED="$(awk '/"reserved": \[/{flag=1; printf "["; next} flag && /\]/{printf "]"; flag=0; print ""; next} flag {gsub(/[ \t\n\r]/,""); printf "%s", $0}' "$NEW_ACCOUNT")"
           if [ -z "$RESERVED" ]; then
             RESERVED="$(printf '[%s]' "$(grep 'client_id' "$NEW_ACCOUNT" | cut -d\" -f4 | head -n 1 | base64 -d 2>/dev/null | while LC_ALL=C read -rn1 c; do printf '%d, ' "'$c"; done | sed 's/, $//')")"
           fi
-          # 仅在私钥、IPv6、Reserved 均合法非空时更新 warp.conf，防止空值写坏配置
-          if [ -s /etc/wireguard/warp.conf ] && [ -n "$PRIVATEKEY" ] && [[ "$ADDRESS6" == *:* ]] && [[ "$RESERVED" =~ ^\[[0-9,[:space:]]+\]$ ]]; then
+          # 仅在私钥、纯 IPv6(不含方括号与端口)、Reserved 均合法非空时更新 warp.conf
+          if [ -s /etc/wireguard/warp.conf ] && [ -n "$PRIVATEKEY" ] && [[ "$ADDRESS6" =~ ^[0-9a-fA-F:]+$ ]] && [[ "$RESERVED" =~ ^\[[0-9,[:space:]]+\]$ ]]; then
             cp -f /etc/wireguard/warp.conf /etc/wireguard/warp.conf.bak
             sed -i "s#\(PrivateKey[ ]\+=[ ]\+\).*#\1$PRIVATEKEY#g; s#\(Address[ ]\+=[ ]\+\).*\(/128[[:space:]]*$\)#\1$ADDRESS6\2#g; s#\(.*Reserved[ ]\+=[ ]\+\).*#\1$RESERVED#g" /etc/wireguard/warp.conf
             if [ -s /etc/wireguard/warp-account.conf ]; then
