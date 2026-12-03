@@ -3,7 +3,7 @@
 export LANG=en_US.UTF-8
 
 # 当前脚本版本号和新增功能
-VERSION='1.25'
+VERSION='1.26'
 
 # 支持的流媒体、ChatGPT 和 Google
 STREAM=("Netflix" "Disney+" "ChatGPT" "Google")
@@ -233,6 +233,28 @@ check_warp() {
   # 检查 STATUS[0]: warp/warp-go IPv4; STATUS[1]: warp/warp-go IPv6
   if [ -z "${STATUS[*]}" ]; then
     IP_ADDRESS=$(ip a)
+    # 若已安装 WARP 接口但当前未启动（例如 warp o 临时关闭或掉线），先尝试自动拉起再检测
+    if [[ ! "$IP_ADDRESS" =~ ": wgcf:"|": warp:"|": WARP:" ]]; then
+      if [ -s /etc/wireguard/warp.conf ]; then
+        local WARP_BIN
+        WARP_BIN=$(type -P warp 2>/dev/null)
+        if [ -n "$WARP_BIN" ]; then
+          "$WARP_BIN" n >/dev/null 2>&1
+        elif [ "$SYSTEM" = Alpine ]; then
+          wg-quick up warp >/dev/null 2>&1
+        else
+          systemctl restart wg-quick@warp >/dev/null 2>&1 || wg-quick up warp >/dev/null 2>&1
+        fi
+        sleep 2
+      elif [ -s /etc/wireguard/wgcf.conf ]; then
+        [ "$SYSTEM" = Alpine ] && wg-quick up wgcf >/dev/null 2>&1 || systemctl restart wg-quick@wgcf >/dev/null 2>&1
+        sleep 2
+      elif [ -s /opt/warp-go/warp.conf ]; then
+        [ "$SYSTEM" = Alpine ] && { /opt/warp-go/warp-go --config=/opt/warp-go/warp.conf >/dev/null 2>&1 & } || systemctl start warp-go >/dev/null 2>&1
+        sleep 3
+      fi
+      IP_ADDRESS=$(ip a)
+    fi
     if [[ "$IP_ADDRESS" =~ ": wgcf:"|": warp:" ]]; then
       [[ "$IP_ADDRESS" =~ ": wgcf:" ]] && WARP="--interface wgcf" || WARP="--interface warp"
       # 检测账户类型为 Team 的不能更换
