@@ -5,7 +5,7 @@ export LANG=en_US.UTF-8
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 # 当前脚本版本号和新增功能
-VERSION='1.30'
+VERSION='1.31'
 
 # 支持的流媒体、ChatGPT 和 Google
 STREAM=("Netflix" "Disney+" "ChatGPT" "Google")
@@ -461,7 +461,7 @@ if [[ $(pgrep -laf $0 | wc -l) < 4 ]]; then
     # IPv6 地址含冒号、比 IPv4 长；按 IP 类型决定 IP 列宽，既让 Country 对齐又不至于 IPv4 空格过多。
     [[ "$WAN" == *:* ]] && IPW=46 || IPW=30
     printf -v _ip '%-*s' "$IPW" "IP: $WAN"
-    printf -v _co '%-18s' "Country: $COUNTRY"
+    printf -v _co '%-26s' "Country: $COUNTRY"
     printf '%s. %s%s %s\n' "$(date +'%F %T')" "$_ip" "$_co" "$CONTENT" | tee -a /root/result.log
     [[ $(wc -l < /root/result.log) -gt $LOG_LIMIT ]] && sed -i "1,10d" /root/result.log
   }
@@ -553,7 +553,7 @@ if [[ $(pgrep -laf $0 | wc -l) < 4 ]]; then
   check_ip() {
     unset IP_INFO WAN COUNTRY ASNORG
     IP_INFO="$(curl $NIC -A Mozilla $IP_API)"
-    read -r WAN COUNTRY ASNORG <<< "$(awk -F'"' -v ispk="$ISP" '{ if ($2=="ip") ip=$4; else if ($2=="country") co=$4; else if ($2==ispk) asn=$4 } END { printf "%s %s %s", ip, co, asn }' <<< "$(json_pretty 2>&1 <<< "$IP_INFO")")"
+    IFS=$'\t' read -r WAN COUNTRY ASNORG <<< "$(awk -F'"' -v ispk="$ISP" '{ if ($2=="ip") ip=$4; else if ($2=="country") co=$4; else if ($2==ispk) asn=$4 } END { printf "%s\t%s\t%s\n", ip, co, asn }' <<< "$(json_pretty 2>&1 <<< "$IP_INFO")")"
   }
 
   # 启动/每轮检测前确认 warp 网卡仍在线，若掉线优先用 warp n 拉起，避免无故删号重注册
@@ -640,6 +640,8 @@ if [[ $(pgrep -laf $0 | wc -l) < 4 ]]; then
             local ACCOUNT=$(curl --request POST 'https://api.cloudflareclient.com/v0a2158/reg' \
               --silent \
               --location \
+              --connect-timeout 5 \
+              --max-time 15 \
               --tlsv1.3 \
               --header 'User-Agent: okhttp/3.12.1' \
               --header 'CF-Client-Version: a-6.10-2158' \
