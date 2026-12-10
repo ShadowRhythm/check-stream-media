@@ -11,11 +11,19 @@ Font_White="\033[37m"
 Font_Suffix="\033[0m"
 
 CSM_ARGS="$*"
-while getopts ":I:M:EX:P:" optname; do
+while getopts ":I:4:6:M:EX:P:" optname; do
     case "$optname" in
     "I")
         iface="$OPTARG"
         useNIC="--interface $iface"
+        ;;
+    "4")
+        iface4="$OPTARG"
+        useNIC4="--interface $iface4"
+        ;;
+    "6")
+        iface6="$OPTARG"
+        useNIC6="--interface $iface6"
         ;;
     "M")
         if [[ "$OPTARG" == "4" ]]; then
@@ -45,6 +53,14 @@ done
 
 if [ -z "$iface" ]; then
     useNIC=""
+fi
+
+if [ -z "$iface4" ]; then
+    useNIC4=""
+fi
+
+if [ -z "$iface6" ]; then
+    useNIC6=""
 fi
 
 if [ -z "$XIP" ]; then
@@ -108,11 +124,21 @@ alpha3_to_alpha2() {
     return 1
 }
 
+# 按协议栈选择绑定的网卡（支持 -6 srlo 仅绑定 v6、v4 走默认出口）
+nic_for() {
+    local fam="${1:-4}"
+    if [ "${fam}" = "6" ]; then
+        echo "${useNIC6:-$useNIC}"
+    else
+        echo "${useNIC4:-$useNIC}"
+    fi
+}
+
 getPublicIP() {
     local ip=""
     local src
     for src in "https://api64.ipify.org" "https://api.ip.sb/ip" "https://ipinfo.io/ip" "https://ifconfig.me/ip" "http://ip-api.com/line?fields=query"; do
-        ip=$(curl -s $useNIC $usePROXY -${1:-4} ${ssll} --max-time 8 "${src}" 2>/dev/null | tr -d '\r\n ')
+        ip=$(curl -s $(nic_for "${1:-4}") $usePROXY -${1:-4} ${ssll} --max-time 8 "${src}" 2>/dev/null | tr -d '\r\n ')
         if [ -n "${ip}" ] && echo "${ip}" | grep -Eq '^[0-9a-fA-F:.]{7,45}$'; then
             echo "${ip}"
             return
@@ -273,13 +299,13 @@ checkDependencies() {
 }
 checkDependencies
 
-local_ipv4=$(curl $useNIC $usePROXY -4 -s --max-time 10 api64.ipify.org)
+local_ipv4=$(curl $(nic_for 4) $usePROXY -4 -s --max-time 10 api64.ipify.org)
 local_ipv4_asterisk=$(awk -F"." '{print $1"."$2".*.*"}' <<<"${local_ipv4}")
-local_ipv6=$(curl $useNIC -6 -s --max-time 20 api64.ipify.org)
+local_ipv6=$(curl $(nic_for 6) -6 -s --max-time 20 api64.ipify.org)
 [ -z "${local_ipv6}" ] && local_ipv6=$(getPublicIP 6)
 local_ipv6_asterisk=$(awk -F":" '{print $1":"$2":"$3":*:*"}' <<<"${local_ipv6}")
-local_isp4=$(curl $useNIC -s -4 --max-time 10 --user-agent "${UA_Browser}" "https://api.ip.sb/geoip/${local_ipv4}" | grep organization | cut -f4 -d '"')
-local_isp6=$(curl $useNIC -s -6 --max-time 10 --user-agent "${UA_Browser}" "https://api.ip.sb/geoip/${local_ipv6}" | grep organization | cut -f4 -d '"')
+local_isp4=$(curl $(nic_for 4) -s -4 --max-time 10 --user-agent "${UA_Browser}" "https://api.ip.sb/geoip/${local_ipv4}" | grep organization | cut -f4 -d '"')
+local_isp6=$(curl $(nic_for 6) -s -6 --max-time 10 --user-agent "${UA_Browser}" "https://api.ip.sb/geoip/${local_ipv6}" | grep organization | cut -f4 -d '"')
 
 ShowRegion() {
     echo -e "${Font_Yellow} ---${1}---${Font_Suffix}"
@@ -471,17 +497,17 @@ function Get_Unlock_Type()
 
 MediaUnlockTest_TikTok() {
     local family=$(resolve_family "${1:-4}")
-    local tmpresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Browser}" -${family} ${ssll} -sL --max-time 15 "https://www.tiktok.com/" 2>&1)
+    local tmpresult=$(curl $(nic_for "${family}") $usePROXY $xForward --user-agent "${UA_Browser}" -${family} ${ssll} -sL --max-time 15 "https://www.tiktok.com/" 2>&1)
     if [[ "$tmpresult" == *"Please wait..."* ]]; then
-        tmpresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Browser}" -${family} ${ssll} -sL --max-time 15 "https://www.tiktok.com/explore" 2>&1)
+        tmpresult=$(curl $(nic_for "${family}") $usePROXY $xForward --user-agent "${UA_Browser}" -${family} ${ssll} -sL --max-time 15 "https://www.tiktok.com/explore" 2>&1)
     fi
 
     # v6 优先时若连接失败且有 v4，自动回落到 v4 检测
     if ([ -z "$tmpresult" ] || [[ "$tmpresult" == "curl"* ]]) && [ "${family}" = "6" ] && [ -n "${local_ipv4}" ]; then
         family=4
-        tmpresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Browser}" -4 ${ssll} -sL --max-time 15 "https://www.tiktok.com/" 2>&1)
+        tmpresult=$(curl $(nic_for 4) $usePROXY $xForward --user-agent "${UA_Browser}" -4 ${ssll} -sL --max-time 15 "https://www.tiktok.com/" 2>&1)
         if [[ "$tmpresult" == *"Please wait..."* ]]; then
-            tmpresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Browser}" -4 ${ssll} -sL --max-time 15 "https://www.tiktok.com/explore" 2>&1)
+            tmpresult=$(curl $(nic_for 4) $usePROXY $xForward --user-agent "${UA_Browser}" -4 ${ssll} -sL --max-time 15 "https://www.tiktok.com/explore" 2>&1)
         fi
     fi
 
@@ -503,10 +529,10 @@ MediaUnlockTest_TikTok() {
 
 MediaUnlockTest_AbemaTV_IPTest() {
     local family=$(resolve_family "${1:-4}")
-    local tempresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Dalvik}" -${family} -fsL --write-out %{http_code} --max-time 10 "https://api.abema.io/v1/ip/check?device=android" 2>&1)
+    local tempresult=$(curl $(nic_for "${family}") $usePROXY $xForward --user-agent "${UA_Dalvik}" -${family} -fsL --write-out %{http_code} --max-time 10 "https://api.abema.io/v1/ip/check?device=android" 2>&1)
     if [[ "$tempresult" == "000" ]] && [ "${family}" = "6" ] && [ -n "${local_ipv4}" ]; then
         family=4
-        tempresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Dalvik}" -4 -fsL --write-out %{http_code} --max-time 10 "https://api.abema.io/v1/ip/check?device=android" 2>&1)
+        tempresult=$(curl $(nic_for 4) $usePROXY $xForward --user-agent "${UA_Dalvik}" -4 -fsL --write-out %{http_code} --max-time 10 "https://api.abema.io/v1/ip/check?device=android" 2>&1)
     fi
     if [[ "$tempresult" == "000" ]]; then
         echo -n -e "\r Abema.TV:\t\t\t\t${Font_Red}Failed (Network Connection)${Font_Suffix}\n"
@@ -514,7 +540,7 @@ MediaUnlockTest_AbemaTV_IPTest() {
         return
     fi
 
-    result=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Dalvik}" -${family} -fsL --max-time 10 "https://api.abema.io/v1/ip/check?device=android" 2>&1 | python -m json.tool 2>/dev/null | grep isoCountryCode | awk '{print $2}' | cut -f2 -d'"')
+    result=$(curl $(nic_for "${family}") $usePROXY $xForward --user-agent "${UA_Dalvik}" -${family} -fsL --max-time 10 "https://api.abema.io/v1/ip/check?device=android" 2>&1 | python -m json.tool 2>/dev/null | grep isoCountryCode | awk '{print $2}' | cut -f2 -d'"')
     if [ -n "$result" ]; then
         if [[ "$result" == "JP" ]]; then
             echo -n -e "\r Abema.TV:\t\t\t\t${Font_Green}Yes${Font_Suffix}\n"
@@ -538,16 +564,16 @@ MediaUnlockTest_Netflix() {
     local result3=`Check_DNS_3 ${checkunlockurl}`
     local resultunlocktype=`Get_Unlock_Type ${resultP} ${result1} ${result2} ${result3}`
 	
-    local result1=$(curl $useNIC $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -fsLI -X GET --write-out %{http_code} --output /dev/null --max-time 10 --tlsv1.3 "https://www.netflix.com/title/81280792" 2>&1)
-    local result2=$(curl $useNIC $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -fsLI -X GET --write-out %{http_code} --output /dev/null --max-time 10 --tlsv1.3 "https://www.netflix.com/title/70143836" 2>&1)
-    local regiontmp=$(curl $useNIC $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -fSsI -X GET --max-time 10 --write-out %{redirect_url} --output /dev/null --tlsv1.3 "https://www.netflix.com/login" 2>&1)
+    local result1=$(curl $(nic_for "${family}") $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -fsLI -X GET --write-out %{http_code} --output /dev/null --max-time 10 --tlsv1.3 "https://www.netflix.com/title/81280792" 2>&1)
+    local result2=$(curl $(nic_for "${family}") $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -fsLI -X GET --write-out %{http_code} --output /dev/null --max-time 10 --tlsv1.3 "https://www.netflix.com/title/70143836" 2>&1)
+    local regiontmp=$(curl $(nic_for "${family}") $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -fSsI -X GET --max-time 10 --write-out %{redirect_url} --output /dev/null --tlsv1.3 "https://www.netflix.com/login" 2>&1)
     
     # v6 优先，如果连接失败且存在 v4，自动回落到 v4 检测
     if [[ "$regiontmp" == "curl"* ]] && [ "${family}" = "6" ] && [ -n "${local_ipv4}" ]; then
         family=4
-        result1=$(curl $useNIC $usePROXY $xForward -4 --user-agent "${UA_Browser}" -fsLI -X GET --write-out %{http_code} --output /dev/null --max-time 10 --tlsv1.3 "https://www.netflix.com/title/81280792" 2>&1)
-        result2=$(curl $useNIC $usePROXY $xForward -4 --user-agent "${UA_Browser}" -fsLI -X GET --write-out %{http_code} --output /dev/null --max-time 10 --tlsv1.3 "https://www.netflix.com/title/70143836" 2>&1)
-        regiontmp=$(curl $useNIC $usePROXY $xForward -4 --user-agent "${UA_Browser}" -fSsI -X GET --max-time 10 --write-out %{redirect_url} --output /dev/null --tlsv1.3 "https://www.netflix.com/login" 2>&1)
+        result1=$(curl $(nic_for 4) $usePROXY $xForward -4 --user-agent "${UA_Browser}" -fsLI -X GET --write-out %{http_code} --output /dev/null --max-time 10 --tlsv1.3 "https://www.netflix.com/title/81280792" 2>&1)
+        result2=$(curl $(nic_for 4) $usePROXY $xForward -4 --user-agent "${UA_Browser}" -fsLI -X GET --write-out %{http_code} --output /dev/null --max-time 10 --tlsv1.3 "https://www.netflix.com/title/70143836" 2>&1)
+        regiontmp=$(curl $(nic_for 4) $usePROXY $xForward -4 --user-agent "${UA_Browser}" -fSsI -X GET --max-time 10 --write-out %{redirect_url} --output /dev/null --tlsv1.3 "https://www.netflix.com/login" 2>&1)
     fi
 
     if [[ "$regiontmp" == "curl"* ]]; then
@@ -586,12 +612,12 @@ MediaUnlockTest_DisneyPlus() {
     local result3=`Check_DNS_3 ${checkunlockurl}`
     local resultunlocktype=`Get_Unlock_Type ${resultP} ${result1} ${result3}`
 	
-    local PreAssertion=$(curl $useNIC $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -s --max-time 10 -X POST "https://disney.api.edge.bamgrid.com/devices" -H "authorization: Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -H "content-type: application/json; charset=UTF-8" -d '{"deviceFamily":"browser","applicationRuntime":"chrome","deviceProfile":"windows","attributes":{}}' 2>&1)
+    local PreAssertion=$(curl $(nic_for "${family}") $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -s --max-time 10 -X POST "https://disney.api.edge.bamgrid.com/devices" -H "authorization: Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -H "content-type: application/json; charset=UTF-8" -d '{"deviceFamily":"browser","applicationRuntime":"chrome","deviceProfile":"windows","attributes":{}}' 2>&1)
     
     # v6 优先，如果连接失败且存在 v4，自动回落到 v4 检测
     if [[ "$PreAssertion" == "curl"* ]] && [ "${family}" = "6" ] && [ -n "${local_ipv4}" ]; then
         family=4
-        PreAssertion=$(curl $useNIC $usePROXY $xForward -4 --user-agent "${UA_Browser}" -s --max-time 10 -X POST "https://disney.api.edge.bamgrid.com/devices" -H "authorization: Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -H "content-type: application/json; charset=UTF-8" -d '{"deviceFamily":"browser","applicationRuntime":"chrome","deviceProfile":"windows","attributes":{}}' 2>&1)
+        PreAssertion=$(curl $(nic_for 4) $usePROXY $xForward -4 --user-agent "${UA_Browser}" -s --max-time 10 -X POST "https://disney.api.edge.bamgrid.com/devices" -H "authorization: Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -H "content-type: application/json; charset=UTF-8" -d '{"deviceFamily":"browser","applicationRuntime":"chrome","deviceProfile":"windows","attributes":{}}' 2>&1)
     fi
 
     if [[ "$PreAssertion" == "curl"* ]] && [[ "$family" == "6" ]]; then
@@ -607,7 +633,7 @@ MediaUnlockTest_DisneyPlus() {
     local assertion=$(echo $PreAssertion | python -m json.tool 2>/dev/null | grep assertion | cut -f4 -d'"')
     local PreDisneyCookie=$(echo "$Media_Cookie" | sed -n '1p')
     local disneycookie=$(echo $PreDisneyCookie | sed "s/DISNEYASSERTION/${assertion}/g")
-    local TokenContent=$(curl $useNIC $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -s --max-time 10 -X POST "https://disney.api.edge.bamgrid.com/token" -H "authorization: Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -d "$disneycookie" 2>&1)
+    local TokenContent=$(curl $(nic_for "${family}") $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -s --max-time 10 -X POST "https://disney.api.edge.bamgrid.com/token" -H "authorization: Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -d "$disneycookie" 2>&1)
     local isBanned=$(echo $TokenContent | python -m json.tool 2>/dev/null | grep 'forbidden-location')
     local is403=$(echo $TokenContent | grep '403 ERROR')
 
@@ -620,8 +646,8 @@ MediaUnlockTest_DisneyPlus() {
     local fakecontent=$(echo "$Media_Cookie" | sed -n '8p')
     local refreshToken=$(echo $TokenContent | python -m json.tool 2>/dev/null | grep 'refresh_token' | awk '{print $2}' | cut -f2 -d'"')
     local disneycontent=$(echo $fakecontent | sed "s/ILOVEDISNEY/${refreshToken}/g")
-    local tmpresult=$(curl $useNIC $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -X POST -sSL --max-time 10 "https://disney.api.edge.bamgrid.com/graph/v1/device/graphql" -H "authorization: ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -d "$disneycontent" 2>&1)
-    local previewcheck=$(curl $useNIC $usePROXY $xForward -${family} -s -o /dev/null -L --max-time 10 -w '%{url_effective}\n' "https://disneyplus.com" | grep preview)
+    local tmpresult=$(curl $(nic_for "${family}") $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -X POST -sSL --max-time 10 "https://disney.api.edge.bamgrid.com/graph/v1/device/graphql" -H "authorization: ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -d "$disneycontent" 2>&1)
+    local previewcheck=$(curl $(nic_for "${family}") $usePROXY $xForward -${family} -s -o /dev/null -L --max-time 10 -w '%{url_effective}\n' "https://disneyplus.com" | grep preview)
     local isUnabailable=$(echo $previewcheck | grep 'unavailable')
     local region=$(echo $tmpresult | python -m json.tool 2>/dev/null | grep 'countryCode' | cut -f4 -d'"')
     local inSupportedLocation=$(echo $tmpresult | python -m json.tool 2>/dev/null | grep 'inSupportedLocation' | awk '{print $2}' | cut -f1 -d',')
@@ -662,7 +688,7 @@ MediaUnlockTest_YouTube_Premium() {
     local result3=`Check_DNS_3 ${checkunlockurl}`
     local resultunlocktype=`Get_Unlock_Type ${resultP} ${result1} ${result3}`	
 
-    local tmpresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Browser}" -${family} ${ssll} --max-time 15 -sSL \
+    local tmpresult=$(curl $(nic_for "${family}") $usePROXY $xForward --user-agent "${UA_Browser}" -${family} ${ssll} --max-time 15 -sSL \
         -H 'accept-language: en-US,en;q=0.9' \
         -H 'cookie: YSC=FSCWhKo2Zgw; VISITOR_PRIVACY_METADATA=CgJERRIEEgAgYQ%3D%3D; PREF=f7=4000; __Secure-YEC=CgtRWTBGTFExeV9Iayjele2yBjIKCgJERRIEEgAgYQ%3D%3D; SOCS=CAISOAgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjQwNTI2LjAxX3AwGgV6aC1DTiACGgYIgMnpsgY; VISITOR_INFO1_LIVE=Di84mAIbgKY; __Secure-BUCKET=CGQ' \
         "https://www.youtube.com/premium" 2>&1)
@@ -670,7 +696,7 @@ MediaUnlockTest_YouTube_Premium() {
     # v6 优先，如果连接失败且存在 v4，自动回落到 v4 检测
     if ([ -z "$tmpresult" ] || [[ "$tmpresult" == "curl"* ]]) && [ "${family}" = "6" ] && [ -n "${local_ipv4}" ]; then
         family=4
-        tmpresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Browser}" -4 ${ssll} --max-time 15 -sSL \
+        tmpresult=$(curl $(nic_for 4) $usePROXY $xForward --user-agent "${UA_Browser}" -4 ${ssll} --max-time 15 -sSL \
             -H 'accept-language: en-US,en;q=0.9' \
             -H 'cookie: YSC=FSCWhKo2Zgw; VISITOR_PRIVACY_METADATA=CgJERRIEEgAgYQ%3D%3D; PREF=f7=4000; __Secure-YEC=CgtRWTBGTFExeV9Iayjele2yBjIKCgJERRIEEgAgYQ%3D%3D; SOCS=CAISOAgDEitib3FfaWRlbnRpdHlmcm9udGVuZHVpc2VydmVyXzIwMjQwNTI2LjAxX3AwGgV6aC1DTiACGgYIgMnpsgY; VISITOR_INFO1_LIVE=Di84mAIbgKY; __Secure-BUCKET=CGQ' \
             "https://www.youtube.com/premium" 2>&1)
@@ -739,13 +765,13 @@ MediaUnlockTest_Gemini() {
 
     local page="/tmp/gemini_page.html"
     rm -f "${page}"
-    curl $useNIC $usePROXY $xForward --user-agent "${UA_Browser}" -${family} ${ssll} -sL --max-time 25 \
+    curl $(nic_for "${family}") $usePROXY $xForward --user-agent "${UA_Browser}" -${family} ${ssll} -sL --max-time 25 \
         -o "${page}" "https://gemini.google.com" 2>/dev/null
 
     # v6 优先，如果连接失败且存在 v4，自动回落到 v4 检测
     if [ ! -s "${page}" ] && [ "${family}" = "6" ] && [ -n "${local_ipv4}" ]; then
         family=4
-        curl $useNIC $usePROXY $xForward --user-agent "${UA_Browser}" -4 ${ssll} -sL --max-time 25 \
+        curl $(nic_for 4) $usePROXY $xForward --user-agent "${UA_Browser}" -4 ${ssll} -sL --max-time 25 \
             -o "${page}" "https://gemini.google.com" 2>/dev/null
     fi
 
@@ -782,7 +808,7 @@ MediaUnlockTest_Gemini() {
 
 MediaUnlockTest_IPAttribute() {
     local ip="" family=4
-    if [ "${NetworkType}" = "6" ] || [ -z "${local_ipv4}" ]; then
+    if [ -n "${useNIC6}" ] || [ "${NetworkType}" = "6" ] || [ -z "${local_ipv4}" ]; then
         ip="${local_ipv6}"
         [ -z "${ip}" ] && ip=$(getPublicIP 6)
         family=6
@@ -913,12 +939,12 @@ OpenAITest(){
     local result8=`Check_DNS_3 ${checkunlockurl}`
     local resultunlocktype=`Get_Unlock_Type ${resultP} ${result1} ${result2} ${result3} ${result4} ${result5} ${result6} ${result7} ${result8}`
     
-    local tmpresult1=$(curl $useNIC $usePROXY $xForward -${family} ${ssll} -sS --max-time 10 'https://api.openai.com/compliance/cookie_requirements'   -H 'authority: api.openai.com'   -H 'accept: */*'   -H 'accept-language: zh-CN,zh;q=0.9'   -H 'authorization: Bearer null'   -H 'content-type: application/json'   -H 'origin: https://platform.openai.com'   -H 'referer: https://platform.openai.com/'   -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: empty'   -H 'sec-fetch-mode: cors'   -H 'sec-fetch-site: same-site'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
-    local tmpresult2=$(curl $useNIC $usePROXY $xForward -${family} ${ssll} -sS --max-time 10 'https://ios.chat.openai.com/' -H 'authority: ios.chat.openai.com'   -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'   -H 'accept-language: zh-CN,zh;q=0.9' -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: document'   -H 'sec-fetch-mode: navigate'   -H 'sec-fetch-site: none'   -H 'sec-fetch-user: ?1'   -H 'upgrade-insecure-requests: 1'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
+    local tmpresult1=$(curl $(nic_for "${family}") $usePROXY $xForward -${family} ${ssll} -sS --max-time 10 'https://api.openai.com/compliance/cookie_requirements'   -H 'authority: api.openai.com'   -H 'accept: */*'   -H 'accept-language: zh-CN,zh;q=0.9'   -H 'authorization: Bearer null'   -H 'content-type: application/json'   -H 'origin: https://platform.openai.com'   -H 'referer: https://platform.openai.com/'   -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: empty'   -H 'sec-fetch-mode: cors'   -H 'sec-fetch-site: same-site'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
+    local tmpresult2=$(curl $(nic_for "${family}") $usePROXY $xForward -${family} ${ssll} -sS --max-time 10 'https://ios.chat.openai.com/' -H 'authority: ios.chat.openai.com'   -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'   -H 'accept-language: zh-CN,zh;q=0.9' -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: document'   -H 'sec-fetch-mode: navigate'   -H 'sec-fetch-site: none'   -H 'sec-fetch-user: ?1'   -H 'upgrade-insecure-requests: 1'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
     if ([[ "$tmpresult1" == "curl"* ]] || [[ "$tmpresult2" == "curl"* ]]) && [ "${family}" = "6" ] && [ -n "${local_ipv4}" ]; then
         family=4
-        tmpresult1=$(curl $useNIC $usePROXY $xForward -4 ${ssll} -sS --max-time 10 'https://api.openai.com/compliance/cookie_requirements'   -H 'authority: api.openai.com'   -H 'accept: */*'   -H 'accept-language: zh-CN,zh;q=0.9'   -H 'authorization: Bearer null'   -H 'content-type: application/json'   -H 'origin: https://platform.openai.com'   -H 'referer: https://platform.openai.com/'   -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: empty'   -H 'sec-fetch-mode: cors'   -H 'sec-fetch-site: same-site'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
-        tmpresult2=$(curl $useNIC $usePROXY $xForward -4 ${ssll} -sS --max-time 10 'https://ios.chat.openai.com/' -H 'authority: ios.chat.openai.com'   -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'   -H 'accept-language: zh-CN,zh;q=0.9' -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: document'   -H 'sec-fetch-mode: navigate'   -H 'sec-fetch-site: none'   -H 'sec-fetch-user: ?1'   -H 'upgrade-insecure-requests: 1'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
+        tmpresult1=$(curl $(nic_for 4) $usePROXY $xForward -4 ${ssll} -sS --max-time 10 'https://api.openai.com/compliance/cookie_requirements'   -H 'authority: api.openai.com'   -H 'accept: */*'   -H 'accept-language: zh-CN,zh;q=0.9'   -H 'authorization: Bearer null'   -H 'content-type: application/json'   -H 'origin: https://platform.openai.com'   -H 'referer: https://platform.openai.com/'   -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: empty'   -H 'sec-fetch-mode: cors'   -H 'sec-fetch-site: same-site'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
+        tmpresult2=$(curl $(nic_for 4) $usePROXY $xForward -4 ${ssll} -sS --max-time 10 'https://ios.chat.openai.com/' -H 'authority: ios.chat.openai.com'   -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'   -H 'accept-language: zh-CN,zh;q=0.9' -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: document'   -H 'sec-fetch-mode: navigate'   -H 'sec-fetch-site: none'   -H 'sec-fetch-user: ?1'   -H 'upgrade-insecure-requests: 1'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
     fi
     local result1=$(echo $tmpresult1 | grep unsupported_country)
     local result2=$(echo $tmpresult2 | grep VPN)
