@@ -10,6 +10,7 @@ Font_SkyBlue="\033[36m"
 Font_White="\033[37m"
 Font_Suffix="\033[0m"
 
+CSM_ARGS="$*"
 while getopts ":I:M:EX:P:" optname; do
     case "$optname" in
     "I")
@@ -111,13 +112,27 @@ getPublicIP() {
     local ip=""
     local src
     for src in "https://api64.ipify.org" "https://api.ip.sb/ip" "https://ipinfo.io/ip" "https://ifconfig.me/ip" "http://ip-api.com/line?fields=query"; do
-        ip=$(curl -s -${1:-4} ${ssll} --max-time 8 "${src}" 2>/dev/null | tr -d '\r\n ')
+        ip=$(curl -s $useNIC $usePROXY -${1:-4} ${ssll} --max-time 8 "${src}" 2>/dev/null | tr -d '\r\n ')
         if [ -n "${ip}" ] && echo "${ip}" | grep -Eq '^[0-9a-fA-F:.]{7,45}$'; then
             echo "${ip}"
             return
         fi
     done
     echo ""
+}
+
+# 根据 -M 参数及本机双栈可用性解析实际协议栈（4/6），纯 v6 环境自动选 6
+resolve_family() {
+    local preferred="${1:-4}"
+    if [ "${NetworkType}" = "6" ]; then
+        [ -n "${local_ipv6}" ] && echo "6" || echo "4"
+    elif [ "${NetworkType}" = "4" ]; then
+        [ -n "${local_ipv4}" ] && echo "4" || echo "6"
+    elif [ "${preferred}" = "6" ]; then
+        [ -n "${local_ipv6}" ] && echo "6" || echo "4"
+    else
+        [ -n "${local_ipv4}" ] && echo "4" || echo "6"
+    fi
 }
 
 getRegisteredCountry() {
@@ -261,6 +276,7 @@ checkDependencies
 local_ipv4=$(curl $useNIC $usePROXY -4 -s --max-time 10 api64.ipify.org)
 local_ipv4_asterisk=$(awk -F"." '{print $1"."$2".*.*"}' <<<"${local_ipv4}")
 local_ipv6=$(curl $useNIC -6 -s --max-time 20 api64.ipify.org)
+[ -z "${local_ipv6}" ] && local_ipv6=$(getPublicIP 6)
 local_ipv6_asterisk=$(awk -F":" '{print $1":"$2":"$3":*:*"}' <<<"${local_ipv6}")
 local_isp4=$(curl $useNIC -s -4 --max-time 10 --user-agent "${UA_Browser}" "https://api.ip.sb/geoip/${local_ipv4}" | grep organization | cut -f4 -d '"')
 local_isp6=$(curl $useNIC -s -6 --max-time 10 --user-agent "${UA_Browser}" "https://api.ip.sb/geoip/${local_ipv6}" | grep organization | cut -f4 -d '"')
@@ -454,7 +470,7 @@ function Get_Unlock_Type()
 ###########################################
 
 MediaUnlockTest_TikTok() {
-    local family=${1:-4}
+    local family=$(resolve_family "${1:-4}")
     local tmpresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Browser}" -${family} ${ssll} -sL --max-time 15 "https://www.tiktok.com/" 2>&1)
     if [[ "$tmpresult" == *"Please wait..."* ]]; then
         tmpresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Browser}" -${family} ${ssll} -sL --max-time 15 "https://www.tiktok.com/explore" 2>&1)
@@ -486,14 +502,19 @@ MediaUnlockTest_TikTok() {
 }
 
 MediaUnlockTest_AbemaTV_IPTest() {
-    #
-    local tempresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Dalvik}" -${1} -fsL --write-out %{http_code} --max-time 10 "https://api.abema.io/v1/ip/check?device=android" 2>&1)
+    local family=$(resolve_family "${1:-4}")
+    local tempresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Dalvik}" -${family} -fsL --write-out %{http_code} --max-time 10 "https://api.abema.io/v1/ip/check?device=android" 2>&1)
+    if [[ "$tempresult" == "000" ]] && [ "${family}" = "6" ] && [ -n "${local_ipv4}" ]; then
+        family=4
+        tempresult=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Dalvik}" -4 -fsL --write-out %{http_code} --max-time 10 "https://api.abema.io/v1/ip/check?device=android" 2>&1)
+    fi
     if [[ "$tempresult" == "000" ]]; then
         echo -n -e "\r Abema.TV:\t\t\t\t${Font_Red}Failed (Network Connection)${Font_Suffix}\n"
+        modifyJsonTemplate 'AbemaTV_result' 'Failed'
         return
     fi
 
-    result=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Dalvik}" -${1} -fsL --max-time 10 "https://api.abema.io/v1/ip/check?device=android" 2>&1 | python -m json.tool 2>/dev/null | grep isoCountryCode | awk '{print $2}' | cut -f2 -d'"')
+    result=$(curl $useNIC $usePROXY $xForward --user-agent "${UA_Dalvik}" -${family} -fsL --max-time 10 "https://api.abema.io/v1/ip/check?device=android" 2>&1 | python -m json.tool 2>/dev/null | grep isoCountryCode | awk '{print $2}' | cut -f2 -d'"')
     if [ -n "$result" ]; then
         if [[ "$result" == "JP" ]]; then
             echo -n -e "\r Abema.TV:\t\t\t\t${Font_Green}Yes${Font_Suffix}\n"
@@ -509,10 +530,7 @@ MediaUnlockTest_AbemaTV_IPTest() {
 }
 
 MediaUnlockTest_Netflix() {
-    local family=${1:-6}
-    if [ "${family}" = "6" ] && [ -z "${local_ipv6}" ]; then
-        family=4
-    fi
+    local family=$(resolve_family "${1:-6}")
 
     local checkunlockurl="netflix.com"
     local result1=`Check_DNS_1 ${checkunlockurl}`
@@ -561,10 +579,7 @@ MediaUnlockTest_Netflix() {
 }
 
 MediaUnlockTest_DisneyPlus() {
-    local family=${1:-6}
-    if [ "${family}" = "6" ] && [ -z "${local_ipv6}" ]; then
-        family=4
-    fi
+    local family=$(resolve_family "${1:-6}")
 
     local checkunlockurl="disneyplus.com"
     local result1=`Check_DNS_1 ${checkunlockurl}`
@@ -592,7 +607,7 @@ MediaUnlockTest_DisneyPlus() {
     local assertion=$(echo $PreAssertion | python -m json.tool 2>/dev/null | grep assertion | cut -f4 -d'"')
     local PreDisneyCookie=$(echo "$Media_Cookie" | sed -n '1p')
     local disneycookie=$(echo $PreDisneyCookie | sed "s/DISNEYASSERTION/${assertion}/g")
-    local TokenContent=$(curl $useNIC $usePROXY $xForward -${1} --user-agent "${UA_Browser}" -s --max-time 10 -X POST "https://disney.api.edge.bamgrid.com/token" -H "authorization: Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -d "$disneycookie" 2>&1)
+    local TokenContent=$(curl $useNIC $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -s --max-time 10 -X POST "https://disney.api.edge.bamgrid.com/token" -H "authorization: Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -d "$disneycookie" 2>&1)
     local isBanned=$(echo $TokenContent | python -m json.tool 2>/dev/null | grep 'forbidden-location')
     local is403=$(echo $TokenContent | grep '403 ERROR')
 
@@ -605,8 +620,8 @@ MediaUnlockTest_DisneyPlus() {
     local fakecontent=$(echo "$Media_Cookie" | sed -n '8p')
     local refreshToken=$(echo $TokenContent | python -m json.tool 2>/dev/null | grep 'refresh_token' | awk '{print $2}' | cut -f2 -d'"')
     local disneycontent=$(echo $fakecontent | sed "s/ILOVEDISNEY/${refreshToken}/g")
-    local tmpresult=$(curl $useNIC $usePROXY $xForward -${1} --user-agent "${UA_Browser}" -X POST -sSL --max-time 10 "https://disney.api.edge.bamgrid.com/graph/v1/device/graphql" -H "authorization: ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -d "$disneycontent" 2>&1)
-    local previewcheck=$(curl $useNIC $usePROXY $xForward -${1} -s -o /dev/null -L --max-time 10 -w '%{url_effective}\n' "https://disneyplus.com" | grep preview)
+    local tmpresult=$(curl $useNIC $usePROXY $xForward -${family} --user-agent "${UA_Browser}" -X POST -sSL --max-time 10 "https://disney.api.edge.bamgrid.com/graph/v1/device/graphql" -H "authorization: ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" -d "$disneycontent" 2>&1)
+    local previewcheck=$(curl $useNIC $usePROXY $xForward -${family} -s -o /dev/null -L --max-time 10 -w '%{url_effective}\n' "https://disneyplus.com" | grep preview)
     local isUnabailable=$(echo $previewcheck | grep 'unavailable')
     local region=$(echo $tmpresult | python -m json.tool 2>/dev/null | grep 'countryCode' | cut -f4 -d'"')
     local inSupportedLocation=$(echo $tmpresult | python -m json.tool 2>/dev/null | grep 'inSupportedLocation' | awk '{print $2}' | cut -f1 -d',')
@@ -640,10 +655,7 @@ MediaUnlockTest_DisneyPlus() {
 }
 
 MediaUnlockTest_YouTube_Premium() {
-    local family=${1:-6}
-    if [ "${family}" = "6" ] && [ -z "${local_ipv6}" ]; then
-        family=4
-    fi
+    local family=$(resolve_family "${1:-6}")
 
     local checkunlockurl="www.youtube.com"
     local result1=`Check_DNS_1 ${checkunlockurl}`
@@ -723,10 +735,7 @@ MediaUnlockTest_YouTube_Premium() {
 }
 
 MediaUnlockTest_Gemini() {
-    local family=${1:-6}
-    if [ "${family}" = "6" ] && [ -z "${local_ipv6}" ]; then
-        family=4
-    fi
+    local family=$(resolve_family "${1:-6}")
 
     local page="/tmp/gemini_page.html"
     rm -f "${page}"
@@ -772,22 +781,27 @@ MediaUnlockTest_Gemini() {
 }
 
 MediaUnlockTest_IPAttribute() {
-    local ip="${local_ipv4}"
-    [ -z "${ip}" ] && ip=$(getPublicIP 4)
-    local family=4
-    if [ -z "${ip}" ]; then
+    local ip="" family=4
+    if [ "${NetworkType}" = "6" ] || [ -z "${local_ipv4}" ]; then
         ip="${local_ipv6}"
+        [ -z "${ip}" ] && ip=$(getPublicIP 6)
         family=6
     fi
     if [ -z "${ip}" ]; then
-        ip=$(getPublicIP 6)
+        ip="${local_ipv4}"
+        [ -z "${ip}" ] && ip=$(getPublicIP 4)
+        family=4
+    fi
+    if [ -z "${ip}" ]; then
+        ip="${local_ipv6}"
+        [ -z "${ip}" ] && ip=$(getPublicIP 6)
         family=6
     fi
 
     local resp asn_type="" hosting="" vpn="" proxy="" tor="" mobile="" usage_code="" reg_code="" ok=0
 
     if [ -n "${ip}" ]; then
-        resp=$(curl -s --max-time 10 -${family} ${ssll} --user-agent "${UA_Browser}" "https://ipinfo.io/widget/demo/${ip}" 2>/dev/null)
+        resp=$(curl -s --max-time 10 ${ssll} --user-agent "${UA_Browser}" "https://ipinfo.io/widget/demo/${ip}" 2>/dev/null)
         if echo "${resp}" | grep -q '"privacy"'; then
             ok=1
             asn_type=$(echo "${resp}" | grep_json_value 'type')
@@ -820,7 +834,7 @@ MediaUnlockTest_IPAttribute() {
     fi
 
     if [ "${ok}" != "1" ] && [ -n "${ip}" ]; then
-        resp=$(curl -s --max-time 10 -${family} ${ssll} --user-agent "${UA_Browser}" "https://api.ip.sb/geoip/${ip}" 2>/dev/null)
+        resp=$(curl -s --max-time 10 ${ssll} --user-agent "${UA_Browser}" "https://api.ip.sb/geoip/${ip}" 2>/dev/null)
         if echo "${resp}" | grep -q '"isp"'; then
             ok=2
             asn_type=$(echo "${resp}" | grep_json_value 'isp')
@@ -885,6 +899,7 @@ MediaUnlockTest_IPAttribute() {
 }
 
 OpenAITest(){
+    local family=$(resolve_family "${1:-4}")
     local checkunlockurl="chat.openai.com"
     local result1=`Check_DNS_1 ${checkunlockurl}`
     local result2=`Check_DNS_2 ${checkunlockurl}`
@@ -898,8 +913,13 @@ OpenAITest(){
     local result8=`Check_DNS_3 ${checkunlockurl}`
     local resultunlocktype=`Get_Unlock_Type ${resultP} ${result1} ${result2} ${result3} ${result4} ${result5} ${result6} ${result7} ${result8}`
     
-    local tmpresult1=$(curl $useNIC $usePROXY $xForward -${1} ${ssll} -sS --max-time 10 'https://api.openai.com/compliance/cookie_requirements'   -H 'authority: api.openai.com'   -H 'accept: */*'   -H 'accept-language: zh-CN,zh;q=0.9'   -H 'authorization: Bearer null'   -H 'content-type: application/json'   -H 'origin: https://platform.openai.com'   -H 'referer: https://platform.openai.com/'   -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: empty'   -H 'sec-fetch-mode: cors'   -H 'sec-fetch-site: same-site'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
-    local tmpresult2=$(curl $useNIC $usePROXY $xForward -${1} ${ssll} -sS --max-time 10 'https://ios.chat.openai.com/' -H 'authority: ios.chat.openai.com'   -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'   -H 'accept-language: zh-CN,zh;q=0.9' -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: document'   -H 'sec-fetch-mode: navigate'   -H 'sec-fetch-site: none'   -H 'sec-fetch-user: ?1'   -H 'upgrade-insecure-requests: 1'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
+    local tmpresult1=$(curl $useNIC $usePROXY $xForward -${family} ${ssll} -sS --max-time 10 'https://api.openai.com/compliance/cookie_requirements'   -H 'authority: api.openai.com'   -H 'accept: */*'   -H 'accept-language: zh-CN,zh;q=0.9'   -H 'authorization: Bearer null'   -H 'content-type: application/json'   -H 'origin: https://platform.openai.com'   -H 'referer: https://platform.openai.com/'   -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: empty'   -H 'sec-fetch-mode: cors'   -H 'sec-fetch-site: same-site'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
+    local tmpresult2=$(curl $useNIC $usePROXY $xForward -${family} ${ssll} -sS --max-time 10 'https://ios.chat.openai.com/' -H 'authority: ios.chat.openai.com'   -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'   -H 'accept-language: zh-CN,zh;q=0.9' -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: document'   -H 'sec-fetch-mode: navigate'   -H 'sec-fetch-site: none'   -H 'sec-fetch-user: ?1'   -H 'upgrade-insecure-requests: 1'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
+    if ([[ "$tmpresult1" == "curl"* ]] || [[ "$tmpresult2" == "curl"* ]]) && [ "${family}" = "6" ] && [ -n "${local_ipv4}" ]; then
+        family=4
+        tmpresult1=$(curl $useNIC $usePROXY $xForward -4 ${ssll} -sS --max-time 10 'https://api.openai.com/compliance/cookie_requirements'   -H 'authority: api.openai.com'   -H 'accept: */*'   -H 'accept-language: zh-CN,zh;q=0.9'   -H 'authorization: Bearer null'   -H 'content-type: application/json'   -H 'origin: https://platform.openai.com'   -H 'referer: https://platform.openai.com/'   -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: empty'   -H 'sec-fetch-mode: cors'   -H 'sec-fetch-site: same-site'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
+        tmpresult2=$(curl $useNIC $usePROXY $xForward -4 ${ssll} -sS --max-time 10 'https://ios.chat.openai.com/' -H 'authority: ios.chat.openai.com'   -H 'accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'   -H 'accept-language: zh-CN,zh;q=0.9' -H 'sec-ch-ua: "Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'   -H 'sec-ch-ua-mobile: ?0'   -H 'sec-ch-ua-platform: "Windows"'   -H 'sec-fetch-dest: document'   -H 'sec-fetch-mode: navigate'   -H 'sec-fetch-site: none'   -H 'sec-fetch-user: ?1'   -H 'upgrade-insecure-requests: 1'   -H 'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36 Edg/119.0.0.0' 2>&1)
+    fi
     local result1=$(echo $tmpresult1 | grep unsupported_country)
     local result2=$(echo $tmpresult2 | grep VPN)
     if [ -z "$result2" ] && [ -z "$result1" ] && [[ "$tmpresult1" != "curl"* ]] && [[ "$tmpresult2" != "curl"* ]]; then
@@ -983,7 +1003,7 @@ setCronTask() {
         execution_time_interval=$1
 
         crontab -l >/root/crontab.list
-        echo "0 */${execution_time_interval} * * * /bin/bash /root/csm.sh" >>/root/crontab.list
+        echo "0 */${execution_time_interval} * * * /bin/bash /root/csm.sh${CSM_ARGS:+ $CSM_ARGS}" >>/root/crontab.list
         crontab /root/crontab.list
         rm -rf /root/crontab.list
         echo -e "$(green) The scheduled task is added successfully."
